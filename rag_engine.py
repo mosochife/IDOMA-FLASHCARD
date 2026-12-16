@@ -254,17 +254,36 @@ class FaissVectorIndex:
         if len(vectors) != len(texts) or len(vectors) != len(metadata):
             raise ValueError("Vectors, texts, and metadata must have the same length")
 
-        self.index.add(vectors.astype(np.float32))
+        vectors = np.asarray(vectors, dtype=np.float32).copy()
+        if vectors.ndim != 2 or vectors.shape[1] != self.dimension:
+            raise ValueError("Embedding dimensions do not match the FAISS index")
+        if len(vectors) == 0:
+            return
+
+        faiss.normalize_L2(vectors)
+        self.index.add(vectors)
         self.texts.extend(texts)
         self.metadata.extend(metadata)
 
     def search(self, vector: np.ndarray, k: int = DEFAULT_TOP_K) -> Tuple[List[float], List[int]]:
         """Search for k nearest neighbors. Returns (distances, indices)."""
+        vector = np.asarray(vector, dtype=np.float32)
         if vector.ndim == 1:
             vector = vector.reshape(1, -1)
+        if vector.shape[1] != self.dimension:
+            raise ValueError("Query embedding dimension does not match the FAISS index")
+        if k <= 0:
+            raise ValueError("k must be greater than zero")
+        if self.index.ntotal == 0:
+            return [], []
 
-        # FAISS IP search returns inner product; for cosine we need normalized vectors
-        distances, indices = self.index.search(vector.astype(np.float32), min(k, len(self.index)))
+        vector = vector.copy()
+        faiss.normalize_L2(vector)
+
+        # Inner product of normalized vectors equals cosine similarity.
+        distances, indices = self.index.search(
+            vector, min(k, self.index.ntotal)
+        )
 
         # Convert inner product to cosine similarity for normalized vectors
         # IP = cos_sim when both are L2-normalized
@@ -366,6 +385,7 @@ class IdomaRAGEngine:
                 self.vector_index = FaissVectorIndex(dimension=self.dimension)
                 self._use_st_pipeline = True
                 self._fallback_method = "tfidf"
+                self._rebuild_st_index()
                 return
             except Exception:
                 self.use_st = False
@@ -421,8 +441,27 @@ class IdomaRAGEngine:
             self._tfidf_matrix = self._tfidf_vectorizer.fit_transform(self._documents)
 
     def set_dataset(self, entries: List[Dict[str, Any]]):
-        """Set the dataset entries explicitly."""
+        """Set the dataset entries explicitly and refresh available indexes."""
         self._rebuild_with_entries(entries)
+        if self._use_st_pipeline:
+            try:
+                self._rebuild_st_index()
+            except Exception:
+                self._use_st_pipeline = False
+                self.use_st = False
+
+    def _rebuild_st_index(self):
+        """Build the FAISS index from the current dataset."""
+        self.vector_index.reset()
+        if not self._documents:
+            return
+
+        embeddings = self.embedder.embed(self._documents)
+        self.vector_index.add(
+            embeddings,
+            self._documents,
+            self._metadata,
+        )
 
     def _rebuild_with_entries(self, entries: List[Dict[str, Any]]):
         """Rebuild the index from a provided list of entry dicts."""

@@ -172,3 +172,14 @@ def test_homograph_words_exist():
             assert "word" in sibling, f"Sibling missing 'word'"
             assert "english_meaning" in sibling, f"Sibling missing 'english_meaning'"
             assert "tonal_context" in sibling, f"Sibling missing 'tonal_context'"
+
+def test_faiss_index_is_populated():
+    import pytest
+    from rag_engine import IdomaRAGEngine
+
+    engine = IdomaRAGEngine()
+    if not engine._use_st_pipeline:
+        pytest.skip("sentence-transformers pipeline not available")
+
+    assert engine.vector_index.index.ntotal == len(engine._documents)
+    assert engine.query("water")["method"] == "sentence-transformers"
